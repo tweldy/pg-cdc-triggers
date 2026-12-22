@@ -38,7 +38,7 @@ The pattern relies on PostgreSQL-specific mechanisms:
 - `pg_constraint` catalog lookup for PK discovery.
 - `session_replication_role` and `ENABLE ALWAYS TRIGGER` for replica-role control.
 
-Non-Postgres engines implement each of these differently. The **shape** of trigger-based CDC with JSON payload + metadata-driven registration is portable in principle; a sibling [`sqlserver-cdc-triggers`](https://github.com/tweldy/pg-partition-unique-pk) pattern (planned, not yet published) would exercise this shape-portability claim empirically on SQL Server. Until that sibling exists, technology portability is a hypothesis.
+Non-Postgres engines implement each of these differently. The **shape** of trigger-based CDC with JSON payload + metadata-driven registration is portable in principle; a sibling `sqlserver-cdc-triggers` pattern (planned, no repo yet) would exercise this shape-portability claim empirically on SQL Server. Until that sibling exists, technology portability is a hypothesis.
 
 ## Architectural portability
 
@@ -50,7 +50,7 @@ The pattern's external interface is:
 
 Any surrounding ecosystem (what calls `register_tracked_table`, what drains `cdc_events`, what alerts on schema snapshots) is pluggable. Downstream can be Kafka Connect, an Airflow DAG, a custom Python drainer, a `pg_notify` / `LISTEN` consumer, a materialized-view refresh — the sink table does not constrain the choice.
 
-This degree of architectural portability is shape-level, not formally demonstrated. The future [`events-to-iceberg`](https://github.com/tweldy/pg-partition-unique-pk) pattern is the first downstream consumer this repo will publish; that pattern's pluggability demonstrates architectural portability once it exists.
+This degree of architectural portability is shape-level, not formally demonstrated. A future `events-to-iceberg` pattern (planned, no repo yet) would be the first downstream consumer the system-patterns catalog publishes; its pluggability against this sink would be the first empirical exercise of this pattern's architectural portability claim.
 
 ## Portability proof requirement
 
