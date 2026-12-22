@@ -1,0 +1,186 @@
+{
+  "id": "pg-cdc-triggers",
+  "version": "0.1",
+  "status": "initial-draft",
+  "scope": "per-row-triggers; operation types I/U/D/B; schema changes captured via periodic snapshot not event stream",
+  "date_drafted": "2026-12-22",
+  "environment_drafted_against": {
+    "primary_stack": "PostgreSQL 16.x",
+    "components": [
+      "PostgreSQL 16.x",
+      "JSONB payload",
+      "SECURITY DEFINER function owner"
+    ]
+  },
+  "evidence_status": "author_reported",
+  "evidence_notes": "Cleanroom extraction of a production CDC shape the author has run. Not re-executed end-to-end from this repository's published files. Promote to reproduced_locally only after that run succeeds.",
+  "problem_shape": "PostgreSQL is the system of record for data other systems need a continuous CDC view of. The capture layer must live in Postgres (not external WAL-reader) because managed-service tiers restrict WAL access, trigger-based capture has transactional fate-sharing with the source, or adoption needs to be one-table-at-a-time. Per-row AFTER triggers call a generic emit function that writes one event row to a configurable sink per change.",
+  "applies_when": [
+    "I need PostgreSQL CDC and the capture layer must live inside Postgres.",
+    "I want per-row event emission with a JSON payload.",
+    "I want triggers generated from a tracked_tables metadata table, not hand-written per source table.",
+    "I want schema changes on tracked tables to flow through the event payload automatically (JSONB picks up new columns).",
+    "I need transactional fate-sharing between source writes and CDC capture."
+  ],
+  "does_not_apply_when": [
+    "The source database does not allow user-defined triggers.",
+    "Write volume is too high for per-row sink-insert cost. Measure before deciding.",
+    "Cross-table event ordering with millisecond latency is required. This pattern gives per-table order only.",
+    "Capture must not affect the source transaction. Trigger-based capture shares fate.",
+    "Bulk-operation summary events are needed in place of one event per affected row. See OQ-01."
+  ],
+  "required_invariants": [
+    {
+      "id": "INV-01",
+      "name": "every tracked change produces one sink event",
+      "statement": "For every row-level change on a table registered in tracked_tables WHERE enabled = true, exactly one event row lands in the sink table within the same transaction.",
+      "established_by": "AFTER INSERT OR UPDATE OR DELETE FOR EACH ROW triggers calling a generic emit_cdc_event() function that INSERTs into the sink.",
+      "what_breaks_it": [
+        "ALTER TABLE ... DISABLE TRIGGER on the tracked table (see G1)",
+        "session_replication_role = 'replica' set without triggers declared ENABLE ALWAYS (see G2 and OQ-03)",
+        "sink-insert failure (this rolls back the source write — see G5; correct behavior but surprising)",
+        "a registered table without a PK (registration should fail fast but a drop-PK afterward leaves the trigger in a broken state)"
+      ],
+      "verification": "Insert/Update/Delete one row each on a registered table; confirm exactly 3 events appear in the sink with matching operation_type."
+    },
+    {
+      "id": "INV-02",
+      "name": "each event self-describes its origin and operation",
+      "statement": "Every sink row carries source_schema, source_table, operation_type (I/U/D/B), the primary-key values of the affected row, and the row-state payload as JSONB.",
+      "established_by": "Trigger function reads TG_TABLE_SCHEMA, TG_TABLE_NAME, TG_OP, and TG_ARGV (which holds the PK column names baked in at trigger-create time). pk_values built via jsonb_build_object; change_data carries {old_row, new_row}.",
+      "what_breaks_it": [
+        "source PK change without re-registering (trigger body has the old PK column names baked in)",
+        "source table without a declared PK (registration refuses; silent manual trigger creation bypasses this guard)"
+      ],
+      "verification": "Inspect a sink row; confirm all of (source_schema, source_table, operation_type, pk_values, change_data) are populated correctly."
+    },
+    {
+      "id": "INV-03",
+      "name": "operation-type semantics are explicit",
+      "statement": "I/U/D/B distinguish four meaningful states: Insert (pre-state known-nonexistent), Update (both states captured), Delete (post-state is null), Baseline (row existed before CDC capture started; pre-state NOT known-nonexistent). S is NOT emitted in v0.1 (schema changes captured via separate snapshot table).",
+      "established_by": "Trigger function sets operation_type from TG_OP; baseline_scan function sets B explicitly.",
+      "what_breaks_it": [
+        "Manually inserting sink rows outside the trigger path with mis-assigned operation_type",
+        "Confusing B with I downstream: 'when did this row first appear' questions are unanswerable if the distinction is lost"
+      ],
+      "verification": "After trigger registration plus a baseline scan on a table with pre-existing rows: live INSERTs produce I, pre-existing rows produce B. The two are distinguishable downstream."
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "OQ-01",
+      "name": "bulk-operation summary events",
+      "statement": "Very large DELETE or UPDATE statements produce one sink event per affected row. For workloads that want a single 'bulk operation happened' marker with downstream base-table re-read, this pattern as published does not provide that.",
+      "sql_server_analog_reference": "https://github.com/ascendsoftware/dl-data-pipelines/tree/DEVOPS_5000_tweldy_partition_cdr_daily/dbsyncer/flyway/sql_server/devops_5000 (the SQL Server analog uses change_capture_threshold on tracked_tables and emits a bulk marker on bulk operations).",
+      "forward_compatibility": "tracked_tables.change_capture_threshold column reserved in v0.1 schema as a nullable placeholder for this future work; read by no trigger today.",
+      "revisit_when": "A published workload needs it AND the SQL Server sibling pattern lands so cross-engine portability can be designed in."
+    },
+    {
+      "id": "OQ-02",
+      "name": "DDL event triggers for automatic schema capture",
+      "statement": "v0.1 relies on operator discipline to call capture_table_schema after DDL. PostgreSQL event triggers (ON ddl_command_end) could invoke the capture function automatically, but their interactions with replication, extension-managed DDL, and pg_restore are non-trivial and version-dependent.",
+      "revisit_when": "A user environment benefits from automatic post-DDL capture AND event-trigger interactions are characterized on the target PG version."
+    },
+    {
+      "id": "OQ-03",
+      "name": "replica-role trigger firing",
+      "statement": "Triggers do not fire by default when session_replication_role = 'replica'. The pattern names the knob (ENABLE ALWAYS TRIGGER) but takes no explicit position on whether CDC should fire for replication-applied writes. Decision is use-case-dependent.",
+      "revisit_when": "A canonical answer emerges for the most common deployment shapes, OR enough users ask for guidance."
+    }
+  ],
+  "approach_summary": "Create a cdc_events sink table, a tracked_tables metadata table, and a tracked_tables_schema_history table. Register a source table via a function that reads its PK from pg_constraint and emits per-table CREATE TRIGGER DDL calling a generic SECURITY DEFINER emit function. The trigger uses TG_OP + TG_TABLE_SCHEMA + TG_TABLE_NAME + TG_ARGV (PK columns baked in) + to_jsonb(NEW/OLD) to construct the event. A baseline_scan function emits B-typed events for pre-existing rows. A capture_table_schema function records diff-optimized schema snapshots on demand and from scheduled cron. Schema changes propagate through the JSONB payload automatically; downstream joins events to snapshots by captured_at <= event.created_at (newest wins). Sink partitioning and multi-tenant shaping compose with pg-partition-unique-pk and pg-partition-mgmt respectively.",
+  "required_decisions": [
+    {
+      "decision": "Sink table partitioning",
+      "informs": ["event volume", "retention policy"],
+      "default_heuristic": "Partition by created_at (daily or hourly) using pg-partition-unique-pk; drops old partitions after downstream extract confirmation. Non-partitioned if event volume is low."
+    },
+    {
+      "decision": "Primary key on the sink",
+      "informs": ["partitioning choice"],
+      "default": "If partitioned: PRIMARY KEY (event_id, created_at). If not: PRIMARY KEY (event_id)."
+    },
+    {
+      "decision": "JSONB vs JSON for payload",
+      "informs": ["storage, indexing, downstream access"],
+      "default": "JSONB. JSON (text) only if downstream requires preserved key order."
+    },
+    {
+      "decision": "Trigger timing",
+      "informs": ["semantic of event vs source commit"],
+      "default": "AFTER. BEFORE is rarely correct for CDC; fate-sharing already covers the veto use case."
+    },
+    {
+      "decision": "Replica-role trigger firing",
+      "informs": ["what counts as 'a write' for CDC"],
+      "default": "PG default (do NOT fire on replication-applied writes). ENABLE ALWAYS for audit-trail use cases. See OQ-03."
+    }
+  ],
+  "verification_steps": [
+    {
+      "step": "cdc_events DDL applies; operation_type CHECK rejects values outside {I, U, D, B}",
+      "expect": "DDL succeeds; a test INSERT with operation_type = 'X' fails with check_violation"
+    },
+    {
+      "step": "register_tracked_table fail-fast on no-PK source",
+      "expect": "Registration raises exception; no trigger created; no tracked_tables row persisted"
+    },
+    {
+      "step": "Per-row event emission",
+      "expect": "One I event per INSERT, one U per UPDATE, one D per DELETE on the registered source"
+    },
+    {
+      "step": "Baseline scan produces B events",
+      "expect": "One B event per pre-existing row; resumable via last-PK checkpoint"
+    },
+    {
+      "step": "Transactional fate-sharing",
+      "expect": "A forced sink-insert failure rolls back the source write"
+    },
+    {
+      "step": "Schema snapshot diff-optimization",
+      "expect": "Calling capture_table_schema twice with no DDL between calls creates only one new snapshot row"
+    },
+    {
+      "step": "Dedup rule after baseline + live writes race",
+      "expect": "(source_table, pk_values) earliest-timestamp-wins resolves correctly"
+    }
+  ],
+  "known_failures": [
+    "ALTER TABLE ... DISABLE TRIGGER silently breaks INV-01 (see G1)",
+    "session_replication_role = 'replica' silently breaks INV-01 unless ENABLE ALWAYS declared (see G2, OQ-03)",
+    "to_jsonb() coercion rules surprise downstream (bytea as hex string, jsonb inlined; see G3)",
+    "Baseline scan races live writes; dedup required (see G4)",
+    "Source PK change without re-registering leaves trigger body stale (see G6)",
+    "Source schema change produces new JSON keys that downstream must tolerate or crash (see G7)"
+  ],
+  "gotchas_ref": "gotchas.md",
+  "portability_ref": "portability.md",
+  "edge_cases_not_covered": [
+    "Bulk-operation summary events (OQ-01)",
+    "Automatic post-DDL schema capture via event triggers (OQ-02)",
+    "Explicit guidance on replication-replica trigger firing (OQ-03)",
+    "Materialized view refresh capture (MV refresh is not a per-row trigger event)",
+    "Partitioned source tables on PG < 11 (triggers on parent did not fire for partition inserts)",
+    "Column-level CDC (only-changed-columns payload) — pattern emits the full row"
+  ],
+  "related_patterns": [
+    "pg-partition-unique-pk (sink retention via range partitioning)",
+    "pg-partition-mgmt (multi-tenant sink shaping)",
+    "sqlserver-cdc-triggers (planned; sibling for cross-engine shape portability)",
+    "pg-cdc-wal (planned; WAL-based alternative with different trade-offs)",
+    "events-to-iceberg (planned; downstream ingest to Apache Iceberg)"
+  ],
+  "references_ref": "references.md",
+  "authors": [
+    {
+      "name": "TJ Weldy",
+      "role": "hypothesis, environment experience, operational-doctrine framing on schema snapshots and dedup rules"
+    },
+    {
+      "name": "Claude Opus 4.7",
+      "role": "prose, structure, cleanroom extraction, cross-referencing with SQL Server sibling"
+    }
+  ],
+  "license": "CC0-1.0"
+}
