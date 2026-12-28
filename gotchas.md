@@ -4,6 +4,8 @@ Structured records for known failure modes. PG-version-sensitive claims are anno
 
 ## G1 — `ALTER TABLE ... DISABLE TRIGGER` silently breaks INV-01
 
+**Evidence:** `author_reported` — not mechanically verified. No reproduction harness exists for this pattern yet.
+
 - **What:** PostgreSQL allows triggers to be disabled per-table via `ALTER TABLE ... DISABLE TRIGGER <name>` or `ALTER TABLE ... DISABLE TRIGGER ALL`. The source table continues to accept writes; the CDC event is not produced. INV-01 (every tracked change produces one sink event) is silently broken; downstream sees nothing wrong until the gap is noticed in an audit.
 - **When it bites:** someone disables a trigger "just for this migration," forgets to re-enable, and CDC drifts. A `pg_dump --disable-triggers` restore leaves the database in a trigger-disabled state until the explicit re-enable step runs.
 - **How to detect:**
@@ -18,6 +20,8 @@ Structured records for known failure modes. PG-version-sensitive claims are anno
 - **Workaround:** operational discipline (every migration that disables triggers explicitly re-enables them) plus the above monitoring query. A stronger variant declares triggers as `ENABLE ALWAYS` which survives `session_replication_role = 'replica'` (G2) but NOT explicit `DISABLE` — there is no "cannot be disabled" option in PostgreSQL.
 
 ## G2 — `session_replication_role = 'replica'` silently breaks INV-01
+
+**Evidence:** `author_reported` — not mechanically verified. No reproduction harness exists for this pattern yet.
 
 - **What:** PostgreSQL has a session-level setting `session_replication_role` with three values: `origin` (default), `replica`, `local`. When set to `replica`, triggers do NOT fire unless declared `ENABLE ALWAYS`. Logical replication subscribers, some ETL tools, and certain restore flows set this. INV-01 breaks silently.
 - **When it bites:** a logical replication subscriber applies writes to the tracked table. The subscriber session runs with `session_replication_role = 'replica'`. The CDC trigger does not fire. Replicated writes bypass CDC.
@@ -39,6 +43,8 @@ Structured records for known failure modes. PG-version-sensitive claims are anno
 
 ## G3 — `to_jsonb()` coercion rules surprise downstream parsers
 
+**Evidence:** `author_reported` — not mechanically verified. No reproduction harness exists for this pattern yet.
+
 - **What:** `to_jsonb(NEW)` converts each column according to the type-specific coercion rules in PostgreSQL. Some surprises:
   - `numeric` becomes a JSON number — but values beyond IEEE-754 double precision lose precision on the downstream parse if the consumer uses JavaScript / Python `float`. Consumers that care about full precision must parse `numeric` as a string.
   - `bytea` becomes a JSON string with `\x` prefix followed by hex (e.g., `"\\xdeadbeef"`). Not base64. Downstream parsers expecting base64 get garbage.
@@ -51,6 +57,8 @@ Structured records for known failure modes. PG-version-sensitive claims are anno
 - **Workaround:** document the type-to-JSON mapping explicitly in your pipeline's schema contract. If a particular column needs a non-default representation, use an explicit `jsonb_build_object('col_name', <explicit cast>)` approach in a custom trigger body rather than the generic `to_jsonb(NEW)` shape.
 
 ## G4 — Baseline scan races live writes; dedup required
+
+**Evidence:** `author_reported` — not mechanically verified. No reproduction harness exists for this pattern yet.
 
 - **What:** The baseline scan function emits `B` events for rows present in the source table at scan time. The trigger emits `I` / `U` / `D` for live writes. The two can race — a row that existed when the scan started and was UPDATEd mid-scan may produce:
   - one `B` event (snapshot from the scan, showing pre-update state)
@@ -67,6 +75,8 @@ Structured records for known failure modes. PG-version-sensitive claims are anno
 
 ## G5 — Sink-insert failure rolls back the source write (transactional fate-sharing)
 
+**Evidence:** `author_reported` — not mechanically verified. No reproduction harness exists for this pattern yet.
+
 - **What:** The trigger `INSERT INTO cdc_events` runs inside the application's transaction. If the sink insert fails (sink full, unique-key violation, check-constraint violation, deadlock, lock timeout), the source transaction aborts. The application sees the original INSERT fail even though the source table could have accepted it.
 - **When it bites:**
   - sink partition missing for `created_at` (range-partitioned sink without a covering partition) — "no partition of relation found for row" fires on every tracked write.
@@ -80,6 +90,8 @@ Structured records for known failure modes. PG-version-sensitive claims are anno
 - **This is correct behavior under INV-01**, not a bug. Transactional fate-sharing is a load-bearing property of the pattern.
 
 ## G6 — PK column list is baked in at registration time; PK changes require re-registration
+
+**Evidence:** `author_reported` — not mechanically verified. No reproduction harness exists for this pattern yet.
 
 - **What:** The `register_tracked_table` function reads the source table's PK columns from `pg_constraint` at registration time and bakes those column names into the per-table trigger body (via `TG_ARGV`). If the source PK changes afterward — `ALTER TABLE ... DROP CONSTRAINT`, `ADD CONSTRAINT PRIMARY KEY` — the trigger body is stale. Subsequent events carry wrong `pk_values` or crash on reference to a dropped column.
 - **When it bites:** a migration that changes a tracked table's PK. The CDC trigger still runs, still writes to the sink, but the `pk_values` column in the sink is wrong going forward.
@@ -100,6 +112,8 @@ Structured records for known failure modes. PG-version-sensitive claims are anno
 
 ## G7 — Source schema changes produce new JSON keys automatically; downstream must tolerate
 
+**Evidence:** `author_reported` — not mechanically verified. No reproduction harness exists for this pattern yet.
+
 - **What:** `to_jsonb(NEW)` picks up every column of the source table, including columns added after the trigger was created. When a tracked source table gets `ALTER TABLE ... ADD COLUMN notes TEXT`, the next event's `change_data.new_row` includes `"notes": "..."`.
   - For downstream consumers that **tolerate unknown keys** (ignore them, or carry them as a passthrough blob), this is a feature — no code change needed on the consumer when the source schema evolves.
   - For downstream consumers that **reject unknown keys** (strict schema validation, typed deserializer), the first event after `ALTER TABLE` crashes the consumer.
@@ -112,12 +126,16 @@ Structured records for known failure modes. PG-version-sensitive claims are anno
 
 ## G8 — Partitioned source tables: PG version-sensitive trigger behavior
 
+**Evidence:** `author_reported` — not mechanically verified. No reproduction harness exists for this pattern yet.
+
 - **What:** On PG 11+, triggers declared on a partitioned parent table fire for inserts into partitions (via `CREATE TRIGGER ... ON parent_table`). On PG 10 and earlier, triggers do NOT propagate from parent to partitions — you must create the trigger on each partition separately.
 - **When it bites:** a tracked table that becomes partitioned post-registration (via `pg-partition-unique-pk`, for instance). The trigger on the old non-partitioned table is gone after cutover; the new partitioned table has no trigger unless re-registered.
 - **How to detect:** inspect the trigger listing before and after the partitioning cutover. The pattern assumes PG 11+ throughout; if you are on PG 10, you have a different problem.
 - **Workaround:** re-register any tracked table that undergoes partitioning. The `register_tracked_table` function's trigger-create path works correctly against partitioned parents on PG 11+.
 
 ## G9 — Trigger-function owner's privileges apply to the sink insert, not the application's
+
+**Evidence:** `author_reported` — not mechanically verified. No reproduction harness exists for this pattern yet.
 
 - **What:** The trigger function is `SECURITY DEFINER`. The sink `INSERT` runs as the function owner, not as the application user. Permissions on the sink are evaluated against the owner. If the owner loses INSERT on the sink (role revocation, sink schema change), every tracked write fails per G5.
 - **How to detect:**

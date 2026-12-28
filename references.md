@@ -39,8 +39,9 @@ Planned:
 
 ## Reading on the problem class
 
-- **PostgreSQL wiki: Logical decoding** — https://wiki.postgresql.org/wiki/Logical_Decoding
-  Context for WAL-based CDC; contrasts with this trigger-based approach.
+- **PostgreSQL manual: Logical decoding** — https://www.postgresql.org/docs/current/logicaldecoding.html
+  Context for WAL-based CDC; contrasts with this trigger-based approach. (Replaced a
+  wiki URL on 2026-12-27 that had 404'd; found by `scripts/check_patterns.py --links`.)
 - **Debezium documentation — PostgreSQL connector** — https://debezium.io/documentation/reference/stable/connectors/postgresql.html
   A production-grade WAL-based CDC implementation. Useful for understanding the alternative; this pattern deliberately does not try to replicate Debezium's feature set.
 - **wal2json** — https://github.com/eulerto/wal2json

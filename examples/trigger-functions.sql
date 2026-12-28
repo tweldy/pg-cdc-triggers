@@ -1,7 +1,20 @@
 -- Trigger functions for pg-cdc-triggers.
 --
 -- SHAPE (do not change):
---   - SECURITY DEFINER with an explicit, dedicated function-owner role
+--   - emit_cdc_event is SECURITY DEFINER, owned by a dedicated role, with
+--     search_path pinned and pg_temp LAST. It must escalate: it runs inside
+--     the application's transaction as the application role, which has no
+--     rights on the cdc schema and must not be given any.
+--   - the four administrative functions (register_tracked_table,
+--     unregister_tracked_table, baseline_scan, capture_table_schema) are
+--     SECURITY INVOKER *on purpose*. They compose and EXECUTE dynamic DDL
+--     against caller-named tables; as SECURITY DEFINER they would let any
+--     caller install a trigger on, or read, any table the owner can reach.
+--     They still pin search_path, because they resolve unqualified names
+--     while executing dynamic SQL.
+--   - EXECUTE on every function in this file is revoked from PUBLIC. CREATE
+--     FUNCTION grants EXECUTE to PUBLIC by default; that default is wrong
+--     for all five.
 --   - AFTER FOR EACH ROW trigger timing for emit_cdc_event
 --   - TG_ARGV carries the baked-in PK column list
 --   - to_jsonb(NEW)/to_jsonb(OLD) builds the row payload
@@ -43,7 +56,13 @@ CREATE OR REPLACE FUNCTION cdc.emit_cdc_event()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, cdc
+-- SHAPE: pg_temp LAST. PostgreSQL searches the temporary schema implicitly
+-- before the listed schemas unless pg_temp appears in the list, so omitting
+-- it lets any role that can CREATE TEMP shadow a relation or function name
+-- this body resolves -- inside a function running as cdc_trigger_owner.
+-- Naming it last puts it after pg_catalog and cdc, which is the documented
+-- defence. See references.md.
+SET search_path = pg_catalog, cdc, pg_temp
 AS $$
 DECLARE
     pk_cols      TEXT[];
@@ -110,6 +129,15 @@ $$;
 
 ALTER FUNCTION cdc.emit_cdc_event() OWNER TO cdc_trigger_owner;
 
+-- SHAPE: CREATE FUNCTION grants EXECUTE to PUBLIC by default. For a
+-- SECURITY DEFINER function that default is a standing invitation; revoke it
+-- and grant only to the roles whose writes must be captured.
+REVOKE EXECUTE ON FUNCTION cdc.emit_cdc_event() FROM PUBLIC;
+-- GRANT EXECUTE ON FUNCTION cdc.emit_cdc_event() TO your_application_role;
+-- (A trigger fires as part of the statement and does not consult EXECUTE on
+-- the trigger function, so the grant above is for defence in depth against
+-- direct invocation, not a functional requirement.)
+
 -- ===================================================================
 -- Step 2: Registration function.
 --
@@ -131,6 +159,13 @@ CREATE OR REPLACE FUNCTION cdc.register_tracked_table(
 )
 RETURNS VOID
 LANGUAGE plpgsql
+-- SHAPE: SECURITY INVOKER (the default, stated explicitly so a reader does
+-- not have to infer it). This function composes and EXECUTEs dynamic DDL
+-- against a caller-supplied table; running it as a privileged owner would
+-- hand that reach to every caller. search_path is still pinned, with pg_temp
+-- last, because the body resolves unqualified catalog names.
+SECURITY INVOKER
+SET search_path = pg_catalog, cdc, pg_temp
 AS $$
 DECLARE
     pk_cols       TEXT[];
@@ -209,6 +244,13 @@ CREATE OR REPLACE FUNCTION cdc.unregister_tracked_table(
 )
 RETURNS VOID
 LANGUAGE plpgsql
+-- SHAPE: SECURITY INVOKER (the default, stated explicitly so a reader does
+-- not have to infer it). This function composes and EXECUTEs dynamic DDL
+-- against a caller-supplied table; running it as a privileged owner would
+-- hand that reach to every caller. search_path is still pinned, with pg_temp
+-- last, because the body resolves unqualified catalog names.
+SECURITY INVOKER
+SET search_path = pg_catalog, cdc, pg_temp
 AS $$
 DECLARE
     trigger_name TEXT := 'cdc_emit_' || p_source_table;
@@ -242,6 +284,13 @@ CREATE OR REPLACE FUNCTION cdc.baseline_scan(
 )
 RETURNS BIGINT
 LANGUAGE plpgsql
+-- SHAPE: SECURITY INVOKER (the default, stated explicitly so a reader does
+-- not have to infer it). This function composes and EXECUTEs dynamic DDL
+-- against a caller-supplied table; running it as a privileged owner would
+-- hand that reach to every caller. search_path is still pinned, with pg_temp
+-- last, because the body resolves unqualified catalog names.
+SECURITY INVOKER
+SET search_path = pg_catalog, cdc, pg_temp
 AS $$
 DECLARE
     pk_cols       TEXT[];
@@ -329,6 +378,13 @@ CREATE OR REPLACE FUNCTION cdc.capture_table_schema(
 )
 RETURNS BOOLEAN           -- true if a new snapshot was inserted; false if unchanged
 LANGUAGE plpgsql
+-- SHAPE: SECURITY INVOKER (the default, stated explicitly so a reader does
+-- not have to infer it). This function composes and EXECUTEs dynamic DDL
+-- against a caller-supplied table; running it as a privileged owner would
+-- hand that reach to every caller. search_path is still pinned, with pg_temp
+-- last, because the body resolves unqualified catalog names.
+SECURITY INVOKER
+SET search_path = pg_catalog, cdc, pg_temp
 AS $$
 DECLARE
     current_cols  JSONB;
@@ -378,3 +434,21 @@ BEGIN
     RETURN true;
 END;
 $$;
+
+-- ===================================================================
+-- Step 5: Execution grants.
+--
+-- CREATE FUNCTION grants EXECUTE to PUBLIC. These four install triggers,
+-- read source tables and write the sink; PUBLIC must not hold them even
+-- though they run as the invoker.
+-- ===================================================================
+
+REVOKE EXECUTE ON FUNCTION cdc.register_tracked_table(TEXT, TEXT, BOOLEAN) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION cdc.unregister_tracked_table(TEXT, TEXT) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION cdc.baseline_scan(TEXT, TEXT, INT) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION cdc.capture_table_schema(TEXT, TEXT, TEXT) FROM PUBLIC;
+
+-- GRANT EXECUTE ON FUNCTION cdc.register_tracked_table(TEXT, TEXT, BOOLEAN) TO your_cdc_admin_role;
+-- GRANT EXECUTE ON FUNCTION cdc.unregister_tracked_table(TEXT, TEXT)        TO your_cdc_admin_role;
+-- GRANT EXECUTE ON FUNCTION cdc.baseline_scan(TEXT, TEXT, INT)              TO your_cdc_admin_role;
+-- GRANT EXECUTE ON FUNCTION cdc.capture_table_schema(TEXT, TEXT, TEXT)      TO your_cdc_admin_role;

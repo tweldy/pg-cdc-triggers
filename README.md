@@ -36,11 +36,13 @@ The sibling SQL Server pattern **`sqlserver-cdc-triggers`** (planned) exists for
 
 ## Status
 
-**Scaffolding only.** This repo currently contains only the README and LICENSE. The actual pattern content (`PATTERN.md`, `pattern.json`, `gotchas.md`, `portability.md`, `references.md`, `examples/`) is to be drafted. Watch for subsequent commits.
+**Initial draft — content complete, not yet reproduced.** `PATTERN.md`, `pattern.json`, `gotchas.md`, `portability.md`, `references.md` and `examples/` are all present in this repo. `pattern.json` is authoritative for machine-readable status (P19): it carries `"status": "initial-draft"` and `"evidence_status": "author_reported"`.
 
-Planned content draws from:
+What that means for you as a consumer: the shape is a cleanroom extraction of a production CDC implementation the author has run, but the files published here have not been re-executed end-to-end against a clean PostgreSQL instance. Nothing in this repo is measured. Treat every claim as author-reported until `evidence_status` says otherwise, and run the verification steps in `PATTERN.md` in your own environment before relying on it.
+
+Content draws from:
 - The author's PostgreSQL CDC implementation at work (not reproduced in this repo; the pattern is a cleanroom extraction).
-- The SQL Server analog at [DEVOPS_5000 queue architecture](https://github.com/ascendsoftware/dl-data-pipelines/tree/DEVOPS_5000_tweldy_partition_cdr_daily/dbsyncer/flyway/sql_server/devops_5000) — where many of the trigger-shape decisions (threshold with capture-marker on bulk operations; row-level vs statement-level emission; metadata-driven table registration; schema-snapshot history as a diff-reconstruction mechanism) were worked out.
+- A SQL Server implementation of the same shape the author built in a prior role — where many of the trigger-shape decisions (threshold with capture-marker on bulk operations; row-level vs statement-level emission; metadata-driven table registration; schema-snapshot history as a diff-reconstruction mechanism) were worked out. That implementation is not public and is not citable; it is recorded here as the author's recollection, which is why every claim derived from it carries `evidence_status: author_reported`.
 
 ## Contributing
 

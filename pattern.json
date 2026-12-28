@@ -38,7 +38,7 @@
       "what_breaks_it": [
         "ALTER TABLE ... DISABLE TRIGGER on the tracked table (see G1)",
         "session_replication_role = 'replica' set without triggers declared ENABLE ALWAYS (see G2 and OQ-03)",
-        "sink-insert failure (this rolls back the source write — see G5; correct behavior but surprising)",
+        "sink-insert failure (this rolls back the source write \u2014 see G5; correct behavior but surprising)",
         "a registered table without a PK (registration should fail fast but a drop-PK afterward leaves the trigger in a broken state)"
       ],
       "verification": "Insert/Update/Delete one row each on a registered table; confirm exactly 3 events appear in the sink with matching operation_type."
@@ -71,7 +71,7 @@
       "id": "OQ-01",
       "name": "bulk-operation summary events",
       "statement": "Very large DELETE or UPDATE statements produce one sink event per affected row. For workloads that want a single 'bulk operation happened' marker with downstream base-table re-read, this pattern as published does not provide that.",
-      "sql_server_analog_reference": "https://github.com/ascendsoftware/dl-data-pipelines/tree/DEVOPS_5000_tweldy_partition_cdr_daily/dbsyncer/flyway/sql_server/devops_5000 (the SQL Server analog uses change_capture_threshold on tracked_tables and emits a bulk marker on bulk operations).",
+      "sql_server_analog_note": "A SQL Server implementation of this shape, built by the author in a prior role, uses change_capture_threshold on tracked_tables and emits a bulk marker on bulk operations. Not public and not citable; author_reported recollection only.",
       "forward_compatibility": "tracked_tables.change_capture_threshold column reserved in v0.1 schema as a nullable placeholder for this future work; read by no trigger today.",
       "revisit_when": "A published workload needs it AND the SQL Server sibling pattern lands so cross-engine portability can be designed in."
     },
@@ -92,27 +92,38 @@
   "required_decisions": [
     {
       "decision": "Sink table partitioning",
-      "informs": ["event volume", "retention policy"],
+      "informs": [
+        "event volume",
+        "retention policy"
+      ],
       "default_heuristic": "Partition by created_at (daily or hourly) using pg-partition-unique-pk; drops old partitions after downstream extract confirmation. Non-partitioned if event volume is low."
     },
     {
       "decision": "Primary key on the sink",
-      "informs": ["partitioning choice"],
+      "informs": [
+        "partitioning choice"
+      ],
       "default": "If partitioned: PRIMARY KEY (event_id, created_at). If not: PRIMARY KEY (event_id)."
     },
     {
       "decision": "JSONB vs JSON for payload",
-      "informs": ["storage, indexing, downstream access"],
+      "informs": [
+        "storage, indexing, downstream access"
+      ],
       "default": "JSONB. JSON (text) only if downstream requires preserved key order."
     },
     {
       "decision": "Trigger timing",
-      "informs": ["semantic of event vs source commit"],
+      "informs": [
+        "semantic of event vs source commit"
+      ],
       "default": "AFTER. BEFORE is rarely correct for CDC; fate-sharing already covers the veto use case."
     },
     {
       "decision": "Replica-role trigger firing",
-      "informs": ["what counts as 'a write' for CDC"],
+      "informs": [
+        "what counts as 'a write' for CDC"
+      ],
       "default": "PG default (do NOT fire on replication-applied writes). ENABLE ALWAYS for audit-trail use cases. See OQ-03."
     }
   ],
@@ -154,6 +165,62 @@
     "Source PK change without re-registering leaves trigger body stale (see G6)",
     "Source schema change produces new JSON keys that downstream must tolerate or crash (see G7)"
   ],
+  "gotchas": [
+    {
+      "id": "G1",
+      "title": "`ALTER TABLE ... DISABLE TRIGGER` silently breaks INV-01",
+      "evidence_status": "author_reported",
+      "evidence_note": "Not yet reproduced from this repository's published files. No reproduction harness exists for this pattern yet; see the partition sibling's examples/verify-gotchas.sh for the shape."
+    },
+    {
+      "id": "G2",
+      "title": "`session_replication_role = 'replica'` silently breaks INV-01",
+      "evidence_status": "author_reported",
+      "evidence_note": "Not yet reproduced from this repository's published files. No reproduction harness exists for this pattern yet; see the partition sibling's examples/verify-gotchas.sh for the shape."
+    },
+    {
+      "id": "G3",
+      "title": "`to_jsonb()` coercion rules surprise downstream parsers",
+      "evidence_status": "author_reported",
+      "evidence_note": "Not yet reproduced from this repository's published files. No reproduction harness exists for this pattern yet; see the partition sibling's examples/verify-gotchas.sh for the shape."
+    },
+    {
+      "id": "G4",
+      "title": "Baseline scan races live writes; dedup required",
+      "evidence_status": "author_reported",
+      "evidence_note": "Not yet reproduced from this repository's published files. No reproduction harness exists for this pattern yet; see the partition sibling's examples/verify-gotchas.sh for the shape."
+    },
+    {
+      "id": "G5",
+      "title": "Sink-insert failure rolls back the source write (transactional fate-sharing)",
+      "evidence_status": "author_reported",
+      "evidence_note": "Not yet reproduced from this repository's published files. No reproduction harness exists for this pattern yet; see the partition sibling's examples/verify-gotchas.sh for the shape."
+    },
+    {
+      "id": "G6",
+      "title": "PK column list is baked in at registration time; PK changes require re-registration",
+      "evidence_status": "author_reported",
+      "evidence_note": "Not yet reproduced from this repository's published files. No reproduction harness exists for this pattern yet; see the partition sibling's examples/verify-gotchas.sh for the shape."
+    },
+    {
+      "id": "G7",
+      "title": "Source schema changes produce new JSON keys automatically; downstream must tolerate",
+      "evidence_status": "author_reported",
+      "evidence_note": "Not yet reproduced from this repository's published files. No reproduction harness exists for this pattern yet; see the partition sibling's examples/verify-gotchas.sh for the shape."
+    },
+    {
+      "id": "G8",
+      "title": "Partitioned source tables: PG version-sensitive trigger behavior",
+      "evidence_status": "author_reported",
+      "evidence_note": "Not yet reproduced from this repository's published files. No reproduction harness exists for this pattern yet; see the partition sibling's examples/verify-gotchas.sh for the shape."
+    },
+    {
+      "id": "G9",
+      "title": "Trigger-function owner's privileges apply to the sink insert, not the application's",
+      "evidence_status": "author_reported",
+      "evidence_note": "Not yet reproduced from this repository's published files. No reproduction harness exists for this pattern yet; see the partition sibling's examples/verify-gotchas.sh for the shape."
+    }
+  ],
   "gotchas_ref": "gotchas.md",
   "portability_ref": "portability.md",
   "edge_cases_not_covered": [
@@ -162,8 +229,35 @@
     "Explicit guidance on replication-replica trigger firing (OQ-03)",
     "Materialized view refresh capture (MV refresh is not a per-row trigger event)",
     "Partitioned source tables on PG < 11 (triggers on parent did not fire for partition inserts)",
-    "Column-level CDC (only-changed-columns payload) — pattern emits the full row"
+    "Column-level CDC (only-changed-columns payload) \u2014 pattern emits the full row"
   ],
+  "interfaces": {
+    "produces": [
+      {
+        "shape_id": "cdc-event-v1",
+        "layer": 1,
+        "carrier": "PostgreSQL table (cdc.cdc_events) \u2014 a Layer 2 pattern drains it",
+        "required_fields": [
+          "id",
+          "source_schema",
+          "source_table",
+          "operation_type",
+          "pk_values",
+          "change_data",
+          "captured_at"
+        ],
+        "field_notes": {
+          "operation_type": "CHAR(1), one of I/U/D/B. B is baseline, not insert \u2014 see INV-03.",
+          "pk_values": "JSONB object keyed by PK column name.",
+          "change_data": "JSONB {old_row, new_row}; keys appear and disappear with source DDL (G7)."
+        },
+        "ordering_guarantee": "per source table only; no cross-table ordering",
+        "evidence_status": "author_reported"
+      }
+    ],
+    "consumes": [],
+    "note": "P27: declared so a Layer 2 ingest pattern can be checked against this shape rather than assumed compatible with it. Nothing checks it yet \u2014 there is no published Layer 2 pattern."
+  },
   "related_patterns": [
     "pg-partition-unique-pk (sink retention via range partitioning)",
     "pg-partition-mgmt (multi-tenant sink shaping)",
@@ -180,6 +274,40 @@
     {
       "name": "Claude Opus 4.7",
       "role": "prose, structure, cleanroom extraction, cross-referencing with SQL Server sibling"
+    }
+  ],
+  "changelog": [
+    {
+      "version": "0.1",
+      "date": "2026-12-27",
+      "claim": "cdc.emit_cdc_event",
+      "change_type": "hardened",
+      "what": "search_path now ends with pg_temp. Without it, a role that can CREATE TEMP could shadow a relation name resolved inside a SECURITY DEFINER function running as cdc_trigger_owner.",
+      "consumer_action": "If you deployed the earlier function, run: ALTER FUNCTION cdc.emit_cdc_event() SET search_path = pg_catalog, cdc, pg_temp;"
+    },
+    {
+      "version": "0.1",
+      "date": "2026-12-27",
+      "claim": "cdc.register_tracked_table, cdc.unregister_tracked_table, cdc.baseline_scan, cdc.capture_table_schema",
+      "change_type": "hardened",
+      "what": "All four now declare SECURITY INVOKER explicitly and pin search_path with pg_temp last. EXECUTE revoked from PUBLIC on all five functions.",
+      "consumer_action": "Run the REVOKE statements at the end of examples/trigger-functions.sql against your deployment. CREATE FUNCTION granted EXECUTE to PUBLIC when you first installed these."
+    },
+    {
+      "version": "0.1",
+      "date": "2026-12-27",
+      "claim": "README.md status",
+      "change_type": "corrected",
+      "what": "The README and the catalog both said 'scaffolding only, README and LICENSE' while the repo held the complete pattern. Under P1 an agent would have exited on a false negative match.",
+      "consumer_action": "None. If you passed on this pattern because it looked empty, it was not."
+    },
+    {
+      "version": "0.1",
+      "date": "2026-12-27",
+      "claim": "OQ-01 reference",
+      "change_type": "corrected",
+      "what": "A citation pointed at a private repository that returns 404 for every reader. Replaced with a prose description marked author_reported.",
+      "consumer_action": "None."
     }
   ],
   "license": "CC0-1.0"
